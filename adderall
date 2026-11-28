@@ -17,14 +17,14 @@ CONF="$(dirname "$(realpath "$0")")/hosts.conf"
 
 die() { echo "adderall: $*" >&2; exit 1; }
 
-[ -f "$CONF" ] || die "не найден конфиг $CONF"
+[ -f "$CONF" ] || die "config not found: $CONF"
 
 # --- payloads executed on the target machine ---------------------------------
 # Each payload prints a single result line.
 
 remote_on_mac='
 if [ -f '"$PIDFILE"' ] && kill -0 "$(cat '"$PIDFILE"')" 2>/dev/null; then
-  echo "уже on (caffeinate pid $(cat '"$PIDFILE"'))"
+  echo "already on (caffeinate pid $(cat '"$PIDFILE"'))"
 else
   nohup caffeinate -dims >/dev/null 2>&1 </dev/null &
   echo $! > '"$PIDFILE"'
@@ -36,7 +36,7 @@ remote_off_mac='
 if [ -f '"$PIDFILE"' ] && kill -0 "$(cat '"$PIDFILE"')" 2>/dev/null; then
   kill "$(cat '"$PIDFILE"')" && rm -f '"$PIDFILE"' && echo "off"
 else
-  rm -f '"$PIDFILE"'; echo "уже off"
+  rm -f '"$PIDFILE"'; echo "already off"
 fi
 '
 
@@ -51,7 +51,7 @@ fi
 # systemd-inhibit with block mode requires root; relies on passwordless sudo -n.
 remote_on_linux='
 if [ -f '"$PIDFILE"' ] && sudo -n kill -0 "$(cat '"$PIDFILE"')" 2>/dev/null; then
-  echo "уже on (inhibit pid $(cat '"$PIDFILE"'))"; exit 0
+  echo "already on (inhibit pid $(cat '"$PIDFILE"'))"; exit 0
 fi
 sudo -n rm -f '"$PIDFILE"'
 sudo -n sh -c '"'"'echo $$ > '"$PIDFILE"'; exec nohup systemd-inhibit --what=sleep:idle:handle-lid-switch --mode=block --why=adderall sleep infinity'"'"' >/dev/null 2>&1 </dev/null &
@@ -59,7 +59,7 @@ sleep 1
 if [ -s '"$PIDFILE"' ] && sudo -n kill -0 "$(cat '"$PIDFILE"')" 2>/dev/null; then
   msg="on (inhibit pid $(cat '"$PIDFILE"'))"
 else
-  msg="ОШИБКА: не удалось запустить systemd-inhibit (sudo -n?)"
+  msg="ERROR: failed to start systemd-inhibit (passwordless sudo?)"
 fi
 export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus" DISPLAY=:0
 locker=none
@@ -71,7 +71,7 @@ elif pgrep -x xscreensaver >/dev/null; then
   xscreensaver-command -exit >/dev/null 2>&1 && locker=xscreensaver
 fi
 echo "$locker" > '"$LOCKERFILE"'
-[ "$locker" = none ] || msg="$msg, скринлокер отключён ($locker)"
+[ "$locker" = none ] || msg="$msg, screen locker disabled ($locker)"
 echo "$msg"
 '
 
@@ -80,15 +80,15 @@ if [ -f '"$PIDFILE"' ] && sudo -n kill -0 "$(cat '"$PIDFILE"')" 2>/dev/null; the
   sudo -n kill "$(cat '"$PIDFILE"')" && sudo -n rm -f '"$PIDFILE"'
   msg="off"
 else
-  sudo -n rm -f '"$PIDFILE"'; msg="уже off"
+  sudo -n rm -f '"$PIDFILE"'; msg="already off"
 fi
 export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus" DISPLAY=:0
 locker=$(cat '"$LOCKERFILE"' 2>/dev/null || echo none)
 rm -f '"$LOCKERFILE"'
 case "$locker" in
-  light-locker)       nohup light-locker >/dev/null 2>&1 & msg="$msg, скринлокер включён" ;;
-  xfce4-screensaver)  xfconf-query -c xfce4-screensaver -p /lock/enabled -s true 2>/dev/null; msg="$msg, скринлокер включён" ;;
-  xscreensaver)       nohup xscreensaver >/dev/null 2>&1 & msg="$msg, скринлокер включён" ;;
+  light-locker)       nohup light-locker >/dev/null 2>&1 & msg="$msg, screen locker enabled" ;;
+  xfce4-screensaver)  xfconf-query -c xfce4-screensaver -p /lock/enabled -s true 2>/dev/null; msg="$msg, screen locker enabled" ;;
+  xscreensaver)       nohup xscreensaver >/dev/null 2>&1 & msg="$msg, screen locker enabled" ;;
 esac
 echo "$msg"
 '
@@ -121,18 +121,18 @@ run_host() { # name type target action
     result=$(bash -c "$body" 2>&1)
   else
     if ! ssh "${SSH_OPTS[@]}" "$target" true 2>/dev/null; then
-      result="НЕДОСТУПНА"
+      result="UNREACHABLE"
     else
       result=$(ssh "${SSH_OPTS[@]}" "$target" "bash -s" <<<"$body" 2>&1)
     fi
   fi
-  printf '%s\t%s\n' "$name" "${result:-(нет ответа)}" > "$TMPDIR_ADD/$name"
+  printf '%s\t%s\n' "$name" "${result:-(no response)}" > "$TMPDIR_ADD/$name"
 }
 
 cmd=$1
 case "$cmd" in
   on|off|status) ;;
-  *) die "использование: adderall on|off|status" ;;
+  *) die "usage: adderall on|off|status" ;;
 esac
 
 TMPDIR_ADD=$(mktemp -d)
@@ -151,6 +151,6 @@ for name in "${names[@]}"; do
     line=$(cat "$TMPDIR_ADD/$name")
     printf '%-12s %s\n' "${line%%	*}" "${line#*	}"
   else
-    printf '%-12s %s\n' "$name" "(нет результата)"
+    printf '%-12s %s\n' "$name" "(no result)"
   fi
 done
