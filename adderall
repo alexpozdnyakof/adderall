@@ -71,7 +71,9 @@ locker=none
 if pgrep -x light-locker >/dev/null; then
   pkill -x light-locker && locker=light-locker
 elif pgrep -f xfce4-screensaver >/dev/null; then
-  xfconf-query -c xfce4-screensaver -p /lock/enabled -s false 2>/dev/null && locker=xfce4-screensaver
+  { xfconf-query -c xfce4-screensaver -p /lock/enabled -s false 2>/dev/null ||
+    xfconf-query -c xfce4-screensaver -p /lock/enabled --create -t bool -s false; } \
+    && locker=xfce4-screensaver
 elif pgrep -x xscreensaver >/dev/null; then
   xscreensaver-command -exit >/dev/null 2>&1 && locker=xscreensaver
 fi
