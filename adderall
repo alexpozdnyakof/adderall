@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """adderall — toggle the awake/sleep mode across homelab machines.
 
-    adderall on      — machines stay awake (and unlocked) while the mode is active
-    adderall off     — release the hold, machines sleep per their own timers
-    adderall status  — reachability and current mode of each machine
+    adderall on|off|status              toggle/query all hosts
+    adderall list                       show configured hosts
+    adderall add <name> <ssh_target> [type]   add a host (type auto-detected)
+    adderall remove <name>              remove a host
 
 Hosts are listed in hosts.conf next to the script: name|type|ssh_target
 Types: mac-local | mac-ssh | linux-ssh
@@ -177,14 +178,91 @@ def cmd_toggle(action):
             print(f"{name:<12} {futures[name].result()}")
 
 
+def cmd_list():
+    hosts = load_hosts()
+    if not hosts:
+        print("(no hosts configured)")
+        return
+    for name, type_, target in hosts:
+        print(f"{name:<12} {type_:<12} {target or '(local)'}")
+
+
+def cmd_remove(name):
+    hosts = load_hosts()
+    entry = next((h for h in hosts if h[0] == name), None)
+    if entry is None:
+        die(f"host not found: {name}")
+    if entry[1] == "mac-local":
+        die(f"refusing to remove the local machine: {name}")
+    kept = []
+    for raw in CONF.read_text().splitlines():
+        parts = [p.strip() for p in raw.split("|")]
+        if raw.strip() and not raw.strip().startswith("#") and parts[0] == name:
+            continue
+        kept.append(raw)
+    CONF.write_text("\n".join(kept) + "\n")
+    print(f"removed {name} ({entry[1]}, {entry[2]})")
+
+
+def detect_type(target):
+    """Probe the host over ssh and return its adderall type."""
+    probe_cmd = ('uname -s; echo "PREFIX=$PREFIX"; '
+                 'sudo -n true 2>/dev/null && echo SUDO_OK; exit 0')
+    probe = subprocess.run(["ssh", *SSH_OPTS, target, probe_cmd],
+                           capture_output=True, text=True, timeout=SSH_TIMEOUT)
+    if probe.returncode != 0:
+        die(f"cannot reach {target} over ssh: {probe.stderr.strip()}")
+    lines = probe.stdout.split()
+    warnings = []
+    if "Darwin" in lines:
+        return "mac-ssh", warnings
+    if "Linux" in lines:
+        if "SUDO_OK" not in lines:
+            warnings.append("no passwordless sudo; 'on' will fail until "
+                            f"'{target}' gets a NOPASSWD sudoers entry")
+        return "linux-ssh", warnings
+    die(f"unsupported OS on {target}: {probe.stdout.strip()!r}")
+
+
+def cmd_add(name, target, type_=None):
+    hosts = load_hosts()
+    if "|" in name or not name:
+        die(f"bad host name: {name!r}")
+    if any(h[0] == name for h in hosts):
+        die(f"host already exists: {name}")
+    warnings = []
+    if type_ is None:
+        type_, warnings = detect_type(target)
+    elif type_ not in TYPE_FAMILY:
+        die(f"unknown type: {type_} (expected {', '.join(TYPE_FAMILY)})")
+    with CONF.open("a") as f:
+        f.write(f"{name}|{type_}|{target}\n")
+    print(f"added {name} ({type_}, {target})")
+    for w in warnings:
+        print(f"warning: {w}", file=sys.stderr)
+
+
+USAGE = """usage:
+  adderall on|off|status              toggle/query all hosts
+  adderall list                       show configured hosts
+  adderall add <name> <ssh_target> [type]   add a host (type auto-detected)
+  adderall remove <name>              remove a host"""
+
+
 def main():
     if len(sys.argv) < 2:
-        die("usage: adderall on|off|status")
-    cmd = sys.argv[1]
-    if cmd in ("on", "off", "status"):
+        die(USAGE)
+    cmd, args = sys.argv[1], sys.argv[2:]
+    if cmd in ("on", "off", "status") and not args:
         cmd_toggle(cmd)
+    elif cmd == "list" and not args:
+        cmd_list()
+    elif cmd == "remove" and len(args) == 1:
+        cmd_remove(args[0])
+    elif cmd == "add" and len(args) in (2, 3):
+        cmd_add(*args)
     else:
-        die("usage: adderall on|off|status")
+        die(USAGE)
 
 
 if __name__ == "__main__":
