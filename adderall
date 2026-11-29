@@ -7,7 +7,7 @@
     adderall remove <name>              remove a host
 
 Hosts are listed in hosts.conf next to the script: name|type|ssh_target
-Types: mac-local | mac-ssh | linux-ssh
+Types: mac-local | mac-ssh | linux-ssh | android-ssh
 """
 
 import subprocess
@@ -21,6 +21,7 @@ SSH_TIMEOUT = 30
 
 PIDFILE = "/tmp/adderall.pid"
 LOCKERFILE = "/tmp/adderall.locker"
+ANDROID_MARKER = ".adderall.on"
 
 # --- payloads executed on the target machine ---------------------------------
 # Each payload prints a single result line. __PIDFILE__/__LOCKERFILE__ are
@@ -105,15 +106,31 @@ else
 fi
 """
 
+# Termux manages the wake lock itself; the marker file mirrors the state
+# for status checks.
+ANDROID_ON = """
+termux-wake-lock && touch ~/__ANDROID_MARKER__ && echo "on (wake lock)"
+"""
+
+ANDROID_OFF = """
+termux-wake-unlock 2>/dev/null; rm -f ~/__ANDROID_MARKER__; echo off
+"""
+
+ANDROID_STATUS = """
+[ -f ~/__ANDROID_MARKER__ ] && echo on || echo off
+"""
+
 PAYLOADS = {
     "mac": {"on": MAC_ON, "off": MAC_OFF, "status": MAC_STATUS},
     "linux": {"on": LINUX_ON, "off": LINUX_OFF, "status": LINUX_STATUS},
+    "android": {"on": ANDROID_ON, "off": ANDROID_OFF, "status": ANDROID_STATUS},
 }
 
 TYPE_FAMILY = {
     "mac-local": "mac",
     "mac-ssh": "mac",
     "linux-ssh": "linux",
+    "android-ssh": "android",
 }
 
 
@@ -125,7 +142,8 @@ def die(msg, code=1):
 def render(payload):
     return (payload
             .replace("__PIDFILE__", PIDFILE)
-            .replace("__LOCKERFILE__", LOCKERFILE))
+            .replace("__LOCKERFILE__", LOCKERFILE)
+            .replace("__ANDROID_MARKER__", ANDROID_MARKER))
 
 
 def load_hosts():
@@ -217,6 +235,8 @@ def detect_type(target):
     if "Darwin" in lines:
         return "mac-ssh", warnings
     if "Linux" in lines:
+        if any("com.termux" in ln for ln in lines):
+            return "android-ssh", warnings
         if "SUDO_OK" not in lines:
             warnings.append("no passwordless sudo; 'on' will fail until "
                             f"'{target}' gets a NOPASSWD sudoers entry")
