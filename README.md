@@ -1,9 +1,5 @@
 <p align="center"><img src="hero.jpg" alt="adderall" width="100%"></p>
 
-<h1 align="center">adderall</h1>
-
----
-
 A utility for keeping devices on your network awake over SSH. Supports macOS, Linux and Android.
 
 ## Motivation
