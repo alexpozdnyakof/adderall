@@ -21,11 +21,12 @@ SSH_TIMEOUT = 30
 
 PIDFILE = "/tmp/adderall.pid"
 LOCKERFILE = "/tmp/adderall.locker"
+DPMSFILE = "/tmp/adderall.dpms"
 ANDROID_MARKER = ".adderall.on"
 
 # --- payloads executed on the target machine ---------------------------------
-# Each payload prints a single result line. __PIDFILE__/__LOCKERFILE__ are
-# substituted before sending.
+# Each payload prints a single result line. __PIDFILE__/__LOCKERFILE__/
+# __DPMSFILE__/__ANDROID_MARKER__ are substituted before sending.
 
 MAC_ON = """
 if [ -f __PIDFILE__ ] && kill -0 "$(cat __PIDFILE__)" 2>/dev/null; then
@@ -73,12 +74,17 @@ if pgrep -x light-locker >/dev/null; then
 elif pgrep -f xfce4-screensaver >/dev/null; then
   { xfconf-query -c xfce4-screensaver -p /lock/enabled -s false 2>/dev/null ||
     xfconf-query -c xfce4-screensaver -p /lock/enabled --create -t bool -s false; } \
+  && { xfconf-query -c xfce4-screensaver -p /saver/idle-activation/enabled -s false 2>/dev/null ||
+    xfconf-query -c xfce4-screensaver -p /saver/idle-activation/enabled --create -t bool -s false; } \
     && locker=xfce4-screensaver
 elif pgrep -x xscreensaver >/dev/null; then
   xscreensaver-command -exit >/dev/null 2>&1 && locker=xscreensaver
 fi
 echo "$locker" > __LOCKERFILE__
 [ "$locker" = none ] || msg="$msg, screen locker disabled ($locker)"
+if xset q >/dev/null 2>&1; then
+  xset s off -dpms && touch __DPMSFILE__ && msg="$msg, display blanking off"
+fi
 echo "$msg"
 """
 
@@ -97,6 +103,10 @@ case "$locker" in
   xfce4-screensaver)  xfconf-query -c xfce4-screensaver -p /lock/enabled -s true 2>/dev/null; msg="$msg, screen locker enabled" ;;
   xscreensaver)       nohup xscreensaver >/dev/null 2>&1 & msg="$msg, screen locker enabled" ;;
 esac
+if [ -f __DPMSFILE__ ]; then
+  xset s on +dpms 2>/dev/null && msg="$msg, display blanking on"
+  rm -f __DPMSFILE__
+fi
 echo "$msg"
 """
 
@@ -145,6 +155,7 @@ def render(payload):
     return (payload
             .replace("__PIDFILE__", PIDFILE)
             .replace("__LOCKERFILE__", LOCKERFILE)
+            .replace("__DPMSFILE__", DPMSFILE)
             .replace("__ANDROID_MARKER__", ANDROID_MARKER))
 
 
