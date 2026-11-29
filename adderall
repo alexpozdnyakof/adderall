@@ -1,63 +1,66 @@
-#!/usr/bin/env bash
-# adderall — toggle the awake/sleep mode across homelab machines.
-#
-#   adderall on      — machines stay awake (and unlocked) while the mode is active
-#   adderall off     — release the hold, machines sleep per their own timers
-#   adderall status  — reachability and current mode of each machine
-#
-# Hosts are listed in hosts.conf next to the script.
+#!/usr/bin/env python3
+"""adderall — toggle the awake/sleep mode across homelab machines.
 
-set -u
+    adderall on      — machines stay awake (and unlocked) while the mode is active
+    adderall off     — release the hold, machines sleep per their own timers
+    adderall status  — reachability and current mode of each machine
 
-PIDFILE=/tmp/adderall.pid
-LOCKERFILE=/tmp/adderall.locker
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5)
+Hosts are listed in hosts.conf next to the script: name|type|ssh_target
+Types: mac-local | mac-ssh | linux-ssh
+"""
 
-CONF="$(dirname "$(realpath "$0")")/hosts.conf"
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-die() { echo "adderall: $*" >&2; exit 1; }
+CONF = Path(__file__).resolve().parent / "hosts.conf"
+SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
+SSH_TIMEOUT = 30
 
-[ -f "$CONF" ] || die "config not found: $CONF"
+PIDFILE = "/tmp/adderall.pid"
+LOCKERFILE = "/tmp/adderall.locker"
 
 # --- payloads executed on the target machine ---------------------------------
-# Each payload prints a single result line.
+# Each payload prints a single result line. __PIDFILE__/__LOCKERFILE__ are
+# substituted before sending.
 
-remote_on_mac='
-if [ -f '"$PIDFILE"' ] && kill -0 "$(cat '"$PIDFILE"')" 2>/dev/null; then
-  echo "already on (caffeinate pid $(cat '"$PIDFILE"'))"
+MAC_ON = """
+if [ -f __PIDFILE__ ] && kill -0 "$(cat __PIDFILE__)" 2>/dev/null; then
+  echo "already on (caffeinate pid $(cat __PIDFILE__))"
 else
   nohup caffeinate -dims >/dev/null 2>&1 </dev/null &
-  echo $! > '"$PIDFILE"'
+  echo $! > __PIDFILE__
   echo "on (caffeinate pid $!)"
 fi
-'
+"""
 
-remote_off_mac='
-if [ -f '"$PIDFILE"' ] && kill -0 "$(cat '"$PIDFILE"')" 2>/dev/null; then
-  kill "$(cat '"$PIDFILE"')" && rm -f '"$PIDFILE"' && echo "off"
+MAC_OFF = """
+if [ -f __PIDFILE__ ] && kill -0 "$(cat __PIDFILE__)" 2>/dev/null; then
+  kill "$(cat __PIDFILE__)" && rm -f __PIDFILE__ && echo "off"
 else
-  rm -f '"$PIDFILE"'; echo "already off"
+  rm -f __PIDFILE__; echo "already off"
 fi
-'
+"""
 
-remote_status_mac='
-if [ -f '"$PIDFILE"' ] && kill -0 "$(cat '"$PIDFILE"')" 2>/dev/null; then
+MAC_STATUS = """
+if [ -f __PIDFILE__ ] && kill -0 "$(cat __PIDFILE__)" 2>/dev/null; then
   echo on
 else
   echo off
 fi
-'
+"""
 
 # systemd-inhibit with block mode requires root; relies on passwordless sudo -n.
-remote_on_linux='
-if [ -f '"$PIDFILE"' ] && sudo -n kill -0 "$(cat '"$PIDFILE"')" 2>/dev/null; then
-  echo "already on (inhibit pid $(cat '"$PIDFILE"'))"; exit 0
+LINUX_ON = """
+if [ -f __PIDFILE__ ] && sudo -n kill -0 "$(cat __PIDFILE__)" 2>/dev/null; then
+  echo "already on (inhibit pid $(cat __PIDFILE__))"; exit 0
 fi
-sudo -n rm -f '"$PIDFILE"'
-sudo -n sh -c '"'"'echo $$ > '"$PIDFILE"'; exec nohup systemd-inhibit --what=sleep:idle:handle-lid-switch --mode=block --why=adderall sleep infinity'"'"' >/dev/null 2>&1 </dev/null &
+sudo -n rm -f __PIDFILE__
+sudo -n sh -c 'echo $$ > __PIDFILE__; exec nohup systemd-inhibit --what=sleep:idle:handle-lid-switch --mode=block --why=adderall sleep infinity' >/dev/null 2>&1 </dev/null &
 sleep 1
-if [ -s '"$PIDFILE"' ] && sudo -n kill -0 "$(cat '"$PIDFILE"')" 2>/dev/null; then
-  msg="on (inhibit pid $(cat '"$PIDFILE"'))"
+if [ -s __PIDFILE__ ] && sudo -n kill -0 "$(cat __PIDFILE__)" 2>/dev/null; then
+  msg="on (inhibit pid $(cat __PIDFILE__))"
 else
   msg="ERROR: failed to start systemd-inhibit (passwordless sudo?)"
 fi
@@ -70,87 +73,119 @@ elif pgrep -f xfce4-screensaver >/dev/null; then
 elif pgrep -x xscreensaver >/dev/null; then
   xscreensaver-command -exit >/dev/null 2>&1 && locker=xscreensaver
 fi
-echo "$locker" > '"$LOCKERFILE"'
+echo "$locker" > __LOCKERFILE__
 [ "$locker" = none ] || msg="$msg, screen locker disabled ($locker)"
 echo "$msg"
-'
+"""
 
-remote_off_linux='
-if [ -f '"$PIDFILE"' ] && sudo -n kill -0 "$(cat '"$PIDFILE"')" 2>/dev/null; then
-  sudo -n kill "$(cat '"$PIDFILE"')" && sudo -n rm -f '"$PIDFILE"'
+LINUX_OFF = """
+if [ -f __PIDFILE__ ] && sudo -n kill -0 "$(cat __PIDFILE__)" 2>/dev/null; then
+  sudo -n kill "$(cat __PIDFILE__)" && sudo -n rm -f __PIDFILE__
   msg="off"
 else
-  sudo -n rm -f '"$PIDFILE"'; msg="already off"
+  sudo -n rm -f __PIDFILE__; msg="already off"
 fi
 export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus" DISPLAY=:0
-locker=$(cat '"$LOCKERFILE"' 2>/dev/null || echo none)
-rm -f '"$LOCKERFILE"'
+locker=$(cat __LOCKERFILE__ 2>/dev/null || echo none)
+rm -f __LOCKERFILE__
 case "$locker" in
   light-locker)       nohup light-locker >/dev/null 2>&1 & msg="$msg, screen locker enabled" ;;
   xfce4-screensaver)  xfconf-query -c xfce4-screensaver -p /lock/enabled -s true 2>/dev/null; msg="$msg, screen locker enabled" ;;
   xscreensaver)       nohup xscreensaver >/dev/null 2>&1 & msg="$msg, screen locker enabled" ;;
 esac
 echo "$msg"
-'
+"""
 
-remote_status_linux='
-if [ -f '"$PIDFILE"' ] && sudo -n kill -0 "$(cat '"$PIDFILE"')" 2>/dev/null; then
+LINUX_STATUS = """
+if [ -f __PIDFILE__ ] && sudo -n kill -0 "$(cat __PIDFILE__)" 2>/dev/null; then
   echo on
 else
   echo off
 fi
-'
+"""
 
-# --- execution ----------------------------------------------------------------
-
-payload_for() { # type action -> payload body
-  case "$1:$2" in
-    mac-local:on|mac-ssh:on)     echo "$remote_on_mac" ;;
-    mac-local:off|mac-ssh:off)   echo "$remote_off_mac" ;;
-    mac-local:status|mac-ssh:status) echo "$remote_status_mac" ;;
-    linux-ssh:on)     echo "$remote_on_linux" ;;
-    linux-ssh:off)    echo "$remote_off_linux" ;;
-    linux-ssh:status) echo "$remote_status_linux" ;;
-  esac
+PAYLOADS = {
+    "mac": {"on": MAC_ON, "off": MAC_OFF, "status": MAC_STATUS},
+    "linux": {"on": LINUX_ON, "off": LINUX_OFF, "status": LINUX_STATUS},
 }
 
-run_host() { # name type target action
-  local name=$1 type=$2 target=$3 action=$4 body result
-  body=$(payload_for "$type" "$action")
-  if [ "$type" = mac-local ]; then
-    result=$(bash -c "$body" 2>&1)
-  else
-    if ! ssh "${SSH_OPTS[@]}" "$target" true 2>/dev/null; then
-      result="UNREACHABLE"
-    else
-      result=$(ssh "${SSH_OPTS[@]}" "$target" "bash -s" <<<"$body" 2>&1)
-    fi
-  fi
-  printf '%s\t%s\n' "$name" "${result:-(no response)}" > "$TMPDIR_ADD/$name"
+TYPE_FAMILY = {
+    "mac-local": "mac",
+    "mac-ssh": "mac",
+    "linux-ssh": "linux",
 }
 
-cmd=$1
-case "$cmd" in
-  on|off|status) ;;
-  *) die "usage: adderall on|off|status" ;;
-esac
 
-TMPDIR_ADD=$(mktemp -d)
-trap 'rm -rf "$TMPDIR_ADD"' EXIT
+def die(msg, code=1):
+    print(f"adderall: {msg}", file=sys.stderr)
+    sys.exit(code)
 
-names=()
-while IFS='|' read -r name type target; do
-  case "$name" in ''|\#*) continue ;; esac
-  names+=("$name")
-  run_host "$name" "$type" "$target" "$cmd" &
-done < "$CONF"
-wait
 
-for name in "${names[@]}"; do
-  if [ -f "$TMPDIR_ADD/$name" ]; then
-    line=$(cat "$TMPDIR_ADD/$name")
-    printf '%-12s %s\n' "${line%%	*}" "${line#*	}"
-  else
-    printf '%-12s %s\n' "$name" "(no result)"
-  fi
-done
+def render(payload):
+    return (payload
+            .replace("__PIDFILE__", PIDFILE)
+            .replace("__LOCKERFILE__", LOCKERFILE))
+
+
+def load_hosts():
+    if not CONF.exists():
+        die(f"config not found: {CONF}")
+    hosts = []
+    for lineno, raw in enumerate(CONF.read_text().splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) != 3 or parts[1] not in TYPE_FAMILY:
+            die(f"{CONF.name}:{lineno}: bad line {raw!r} "
+                f"(expected name|type|target, type in {', '.join(TYPE_FAMILY)})")
+        hosts.append(tuple(parts))
+    return hosts
+
+
+def run_payload(ssh_target, payload):
+    """Run a payload locally (ssh_target=None) or over ssh. Returns result line."""
+    if ssh_target is None:
+        cmd = ["bash", "-s"]
+    else:
+        probe = subprocess.run(["ssh", *SSH_OPTS, ssh_target, "true"],
+                               capture_output=True, timeout=SSH_TIMEOUT)
+        if probe.returncode != 0:
+            return "UNREACHABLE"
+        cmd = ["ssh", *SSH_OPTS, ssh_target, "bash", "-s"]
+    try:
+        proc = subprocess.run(cmd, input=payload, capture_output=True,
+                              text=True, timeout=SSH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+    out = proc.stdout.strip()
+    if proc.returncode != 0 and proc.stderr.strip():
+        out = f"{out} {proc.stderr.strip()}".strip()
+    return out or "(no response)"
+
+
+def cmd_toggle(action):
+    hosts = load_hosts()
+    with ThreadPoolExecutor(max_workers=len(hosts) or 1) as pool:
+        futures = {
+            name: pool.submit(run_payload,
+                              None if type_ == "mac-local" else target,
+                              render(PAYLOADS[TYPE_FAMILY[type_]][action]))
+            for name, type_, target in hosts
+        }
+        for name, type_, _ in hosts:
+            print(f"{name:<12} {futures[name].result()}")
+
+
+def main():
+    if len(sys.argv) < 2:
+        die("usage: adderall on|off|status")
+    cmd = sys.argv[1]
+    if cmd in ("on", "off", "status"):
+        cmd_toggle(cmd)
+    else:
+        die("usage: adderall on|off|status")
+
+
+if __name__ == "__main__":
+    main()
