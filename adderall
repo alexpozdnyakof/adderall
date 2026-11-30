@@ -206,7 +206,24 @@ def cmd_toggle(action):
             for name, type_, target in hosts
         }
         for name, type_, _ in hosts:
-            print(f"{name:<12} {futures[name].result()}")
+            print(f"{dot_for(futures[name].result())} {name:<12} "
+                  f"{futures[name].result()}")
+
+
+DOT = "●"
+
+
+def dot_for(result):
+    """Status dot: green when on, terminal color when off, red on error."""
+    if result.startswith(("on", "already on")):
+        color = "\033[32m"  # green
+    elif result.startswith(("off", "already off")):
+        color = "\033[0m"  # terminal default
+    else:
+        color = "\033[31m"  # red
+    if not sys.stdout.isatty():
+        return DOT
+    return f"{color}{DOT}\033[0m"
 
 
 def cmd_list():
